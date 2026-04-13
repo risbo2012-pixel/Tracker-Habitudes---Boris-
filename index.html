@@ -1,0 +1,364 @@
+import { useState, useEffect } from "react";
+
+const HABITS = [
+  "Sans alcool","Construction de l'identité","Prière du matin",
+  "Exercice sur l'esprit critique","Sport (séance faite)",
+  "Méditation active (10-15 min)","Lecture à voix basse (5mn)",
+  "Écriture (min 10 min)","Lecture à haute voix (30mn au moins)",
+  "Journal des dépenses (5m)","Certifications (30mn)",
+  "Créatine prise","Prise de la whey"
+];
+
+const MONTHS = ["Janvier","Février","Mars","Avril","Mai","Juin","Juillet","Août","Septembre","Octobre","Novembre","Décembre"];
+
+function daysInMonth(y, m) { return new Date(y, m + 1, 0).getDate(); }
+function todayStr() { const d = new Date(); return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`; }
+function storageKey(y, m) { return `habits_${y}_${m}`; }
+
+const today = new Date();
+const TOD = { y: today.getFullYear(), m: today.getMonth(), d: today.getDate() };
+
+function pctColor(p) {
+  if (p >= 80) return "#059669";
+  if (p >= 50) return "#d97706";
+  if (p > 0) return "#0ea5e9";
+  return "#cbd5e1";
+}
+
+export default function App() {
+  const [view, setView] = useState("tracker"); // tracker | dashboard
+  const [year, setYear] = useState(TOD.y);
+  const [month, setMonth] = useState(TOD.m);
+  const [data, setData] = useState({});
+  const [allData, setAllData] = useState({});
+
+  const days = daysInMonth(year, month);
+  const DAYS = Array.from({ length: days }, (_, i) => i + 1);
+
+  useEffect(() => {
+    loadMonth(year, month);
+  }, [year, month]);
+
+  useEffect(() => {
+    if (view === "dashboard") loadAllData();
+  }, [view]);
+
+  const loadMonth = async (y, m) => {
+    try {
+      const res = await window.storage.get(storageKey(y, m));
+      setData(res ? JSON.parse(res.value) : {});
+    } catch { setData({}); }
+  };
+
+  const loadAllData = async () => {
+    const all = {};
+    for (let y = 2025; y <= TOD.y + 1; y++) {
+      for (let mo = 0; mo < 12; mo++) {
+        try {
+          const res = await window.storage.get(storageKey(y, mo));
+          if (res) all[storageKey(y, mo)] = JSON.parse(res.value);
+        } catch {}
+      }
+    }
+    setAllData(all);
+  };
+
+  const save = async (updated, y, m) => {
+    try { await window.storage.set(storageKey(y, m), JSON.stringify(updated)); } catch {}
+  };
+
+  const toggle = (habit, day) => {
+    const isFuture = year > TOD.y || (year === TOD.y && month > TOD.m) || (year === TOD.y && month === TOD.m && day > TOD.d);
+    if (isFuture) return;
+    const key = `${habit}_${day}`;
+    const updated = { ...data, [key]: !data[key] };
+    setData(updated);
+    save(updated, year, month);
+  };
+
+  const getHabitScore = (habit) => DAYS.filter(d => data[`${habit}_${d}`]).length;
+  const getDayScore = (day) => HABITS.filter(h => data[`${h}_${day}`]).length;
+  const totalDone = Object.values(data).filter(Boolean).length;
+  const totalPossible = HABITS.length * days;
+  const monthPct = Math.round((totalDone / totalPossible) * 100);
+
+  const prevMonth = () => { if (month === 0) { setYear(y => y - 1); setMonth(11); } else setMonth(m => m - 1); };
+  const nextMonth = () => { if (month === 11) { setYear(y => y + 1); setMonth(0); } else setMonth(m => m + 1); };
+  const isCurrentMonth = year === TOD.y && month === TOD.m;
+
+  // Dashboard calculations
+  const calcDashboard = () => {
+    const habitTotals = {};
+    const habitPossible = {};
+    const monthScores = [];
+    let streak = 0;
+    let bestStreak = 0;
+    let cur = 0;
+    HABITS.forEach(h => { habitTotals[h] = 0; habitPossible[h] = 0; });
+
+    Object.entries(allData).forEach(([key, mdata]) => {
+      const parts = key.split("_");
+      const y = parseInt(parts[1]), mo = parseInt(parts[2]);
+      const d = daysInMonth(y, mo);
+      let monthDone = 0;
+      const monthTotal = HABITS.length * d;
+      HABITS.forEach(h => {
+        habitPossible[h] += d;
+        for (let day = 1; day <= d; day++) {
+          if (mdata[`${h}_${day}`]) { habitTotals[h]++; monthDone++; }
+        }
+      });
+      const pct = Math.round((monthDone / monthTotal) * 100);
+      monthScores.push({ y, mo, pct, done: monthDone, total: monthTotal });
+    });
+
+    // Streak actuel (jours consécutifs où toutes les habitudes sont cochées)
+    // Simplifié : jours consécutifs depuis aujourd'hui
+    const checkDay = (y, m, d) => {
+      const k = storageKey(y, m);
+      const mdata = allData[k] || {};
+      return HABITS.every(h => mdata[`${h}_${d}`]);
+    };
+    let dd = new Date(TOD.y, TOD.m, TOD.d);
+    while (true) {
+      if (checkDay(dd.getFullYear(), dd.getMonth(), dd.getDate())) {
+        streak++;
+        dd.setDate(dd.getDate() - 1);
+        if (streak > 365) break;
+      } else break;
+    }
+
+    const sorted = [...HABITS].sort((a, b) => {
+      const pa = habitPossible[a] > 0 ? habitTotals[a] / habitPossible[a] : 0;
+      const pb = habitPossible[b] > 0 ? habitTotals[b] / habitPossible[b] : 0;
+      return pb - pa;
+    });
+
+    monthScores.sort((a, b) => a.y !== b.y ? a.y - b.y : a.mo - b.mo);
+
+    return { habitTotals, habitPossible, monthScores, streak, sorted };
+  };
+
+  const renderDashboard = () => {
+    const { habitTotals, habitPossible, monthScores, streak, sorted } = calcDashboard();
+    const totalAllDone = Object.values(habitTotals).reduce((a, b) => a + b, 0);
+    const totalAllPossible = Object.values(habitPossible).reduce((a, b) => a + b, 0);
+    const globalPct = totalAllPossible > 0 ? Math.round((totalAllDone / totalAllPossible) * 100) : 0;
+
+    return (
+      <div>
+        <h2 style={{ color: "#0369a1", fontWeight: 800, marginBottom: 16, fontSize: "1.1rem" }}>📊 Tableau de bord</h2>
+
+        {/* Stats globales */}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 16 }}>
+          {[
+            { label: "Score global", val: globalPct + "%", color: pctColor(globalPct) },
+            { label: "Cases cochées", val: totalAllDone, color: "#0369a1" },
+            { label: "Streak actuel", val: streak + "j", color: "#d97706" },
+          ].map(s => (
+            <div key={s.label} style={{ background: "#fff", border: "1.5px solid #bae6fd", borderRadius: 14, padding: "12px 6px", textAlign: "center" }}>
+              <div style={{ fontSize: "1.5rem", fontWeight: 800, color: s.color }}>{s.val}</div>
+              <div style={{ fontSize: ".68rem", color: "#64748b", fontWeight: 600 }}>{s.label}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* Score par mois */}
+        {monthScores.length > 0 && (
+          <div style={{ background: "#fff", border: "1.5px solid #bae6fd", borderRadius: 16, padding: 16, marginBottom: 14 }}>
+            <div style={{ fontWeight: 700, color: "#0369a1", marginBottom: 12, fontSize: ".9rem" }}>📅 Score par mois</div>
+            {monthScores.map(ms => (
+              <div key={`${ms.y}-${ms.mo}`} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                <div style={{ fontSize: ".75rem", color: "#0369a1", width: 90, fontWeight: 600, flexShrink: 0 }}>
+                  {MONTHS[ms.mo]} {ms.y}
+                </div>
+                <div style={{ flex: 1, background: "#e0f2fe", borderRadius: 99, height: 10, overflow: "hidden" }}>
+                  <div style={{ height: 10, borderRadius: 99, background: `linear-gradient(90deg,${pctColor(ms.pct)},${pctColor(ms.pct)}99)`, width: ms.pct + "%" }} />
+                </div>
+                <div style={{ fontSize: ".75rem", fontWeight: 700, color: pctColor(ms.pct), width: 36, textAlign: "right" }}>{ms.pct}%</div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Score par habitude */}
+        <div style={{ background: "#fff", border: "1.5px solid #bae6fd", borderRadius: 16, padding: 16, marginBottom: 14 }}>
+          <div style={{ fontWeight: 700, color: "#0369a1", marginBottom: 12, fontSize: ".9rem" }}>💪 Score par habitude</div>
+          {sorted.map(h => {
+            const p = habitPossible[h] > 0 ? Math.round((habitTotals[h] / habitPossible[h]) * 100) : 0;
+            return (
+              <div key={h} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+                <div style={{ fontSize: ".72rem", color: "#0369a1", width: 160, fontWeight: 600, flexShrink: 0, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{h}</div>
+                <div style={{ flex: 1, background: "#e0f2fe", borderRadius: 99, height: 10, overflow: "hidden" }}>
+                  <div style={{ height: 10, borderRadius: 99, background: pctColor(p), width: p + "%" }} />
+                </div>
+                <div style={{ fontSize: ".72rem", fontWeight: 700, color: pctColor(p), width: 34, textAlign: "right" }}>{p}%</div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Insights */}
+        <div style={{ background: "linear-gradient(135deg,#eff6ff,#dbeafe)", border: "1.5px solid #93c5fd", borderRadius: 16, padding: 16, marginBottom: 14 }}>
+          <div style={{ fontWeight: 700, color: "#1d4ed8", marginBottom: 10, fontSize: ".9rem" }}>💡 Insights</div>
+          {totalAllPossible === 0 ? (
+            <p style={{ color: "#64748b", fontSize: ".875rem" }}>Complète des séances pour voir tes insights.</p>
+          ) : (
+            <>
+              {sorted.length > 0 && (
+                <p style={{ color: "#1e3a5f", fontSize: ".875rem", marginBottom: 8, lineHeight: 1.5 }}>
+                  🏆 Ta meilleure habitude : <strong>{sorted[0]}</strong> ({Math.round((habitTotals[sorted[0]] / (habitPossible[sorted[0]] || 1)) * 100)}%)
+                </p>
+              )}
+              {sorted.length > 1 && (() => {
+                const worst = sorted[sorted.length - 1];
+                const p = Math.round((habitTotals[worst] / (habitPossible[worst] || 1)) * 100);
+                return (
+                  <p style={{ color: "#1e3a5f", fontSize: ".875rem", marginBottom: 8, lineHeight: 1.5 }}>
+                    ⚠️ Habitude à renforcer : <strong>{worst}</strong> ({p}%) — c'est là que se joue ta progression.
+                  </p>
+                );
+              })()}
+              {globalPct >= 80 && <p style={{ color: "#1e3a5f", fontSize: ".875rem", marginBottom: 8, lineHeight: 1.5 }}>🔥 Score global {globalPct}% — discipline excellente. Continue.</p>}
+              {globalPct < 50 && globalPct > 0 && <p style={{ color: "#1e3a5f", fontSize: ".875rem", marginBottom: 8, lineHeight: 1.5 }}>💪 Score global {globalPct}% — la régularité vaut mieux que l'intensité. Un jour à la fois.</p>}
+              {streak >= 7 && <p style={{ color: "#1e3a5f", fontSize: ".875rem", lineHeight: 1.5 }}>⚡ {streak} jours consécutifs parfaits — c'est de la discipline réelle.</p>}
+            </>
+          )}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div style={{ background: "#f0f9ff", minHeight: "100vh", padding: "16px 8px", fontFamily: "-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif" }}>
+
+      {/* Header */}
+      <div style={{ background: "linear-gradient(135deg,#0c4a6e,#0369a1)", borderRadius: 16, padding: 16, textAlign: "center", marginBottom: 16 }}>
+        <div style={{ color: "#fff", fontWeight: 900, fontSize: "1.1rem", letterSpacing: ".05em" }}>TRACKER HABITUDES</div>
+        <div style={{ color: "#bae6fd", fontSize: ".72rem", fontStyle: "italic" }}>by Boris</div>
+      </div>
+
+      {/* Tabs */}
+      <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+        {["tracker", "dashboard"].map(v => (
+          <button key={v} onClick={() => setView(v)} style={{
+            flex: 1, padding: "10px", borderRadius: 12, border: "none", fontWeight: 700, fontSize: ".875rem", cursor: "pointer",
+            background: view === v ? "#0369a1" : "#fff",
+            color: view === v ? "#fff" : "#0369a1",
+            border: "1.5px solid #bae6fd"
+          }}>
+            {v === "tracker" ? "📅 Tracker" : "📊 Dashboard"}
+          </button>
+        ))}
+      </div>
+
+      {view === "dashboard" ? renderDashboard() : (
+        <>
+          {/* Nav mois */}
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", background: "#fff", border: "1.5px solid #bae6fd", borderRadius: 14, padding: "10px 14px", marginBottom: 12 }}>
+            <button onClick={prevMonth} style={{ background: "#e0f2fe", border: "none", borderRadius: 10, padding: "6px 12px", fontWeight: 700, color: "#0369a1", cursor: "pointer", fontSize: "1rem" }}>‹</button>
+            <span style={{ fontWeight: 800, color: "#0369a1", fontSize: "1rem" }}>{MONTHS[month]} {year}</span>
+            <button onClick={nextMonth} style={{ background: "#e0f2fe", border: "none", borderRadius: 10, padding: "6px 12px", fontWeight: 700, color: "#0369a1", cursor: "pointer", fontSize: "1rem" }}>›</button>
+          </div>
+
+          {/* Stats mois */}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 12 }}>
+            {[
+              { label: "Score mois", val: monthPct + "%", color: pctColor(monthPct) },
+              { label: "Cochées", val: totalDone, color: "#0369a1" },
+              { label: isCurrentMonth ? "Aujourd'hui" : "Jours", val: isCurrentMonth ? getDayScore(TOD.d) + "/" + HABITS.length : days, color: "#d97706" },
+            ].map(s => (
+              <div key={s.label} style={{ background: "#fff", border: "1.5px solid #bae6fd", borderRadius: 14, padding: "10px 6px", textAlign: "center" }}>
+                <div style={{ fontSize: "1.3rem", fontWeight: 800, color: s.color }}>{s.val}</div>
+                <div style={{ fontSize: ".68rem", color: "#64748b", fontWeight: 600 }}>{s.label}</div>
+              </div>
+            ))}
+          </div>
+
+          {/* Barre progression */}
+          <div style={{ background: "#bae6fd", borderRadius: 99, height: 8, marginBottom: 14, overflow: "hidden" }}>
+            <div style={{ height: 8, borderRadius: 99, background: "linear-gradient(90deg,#0ea5e9,#0369a1)", width: monthPct + "%", transition: "width .4s" }} />
+          </div>
+
+          {/* Tableau */}
+          <div style={{ overflowX: "auto", borderRadius: 16, border: "1.5px solid #bae6fd", background: "#fff" }}>
+            <table style={{ borderCollapse: "collapse", width: "100%", minWidth: Math.max(600, days * 30 + 200) }}>
+              <thead>
+                <tr style={{ background: "linear-gradient(135deg,#0369a1,#0ea5e9)" }}>
+                  <th style={{ padding: "10px 12px", textAlign: "left", color: "#fff", fontWeight: 700, fontSize: ".78rem", position: "sticky", left: 0, background: "#0369a1", zIndex: 2, minWidth: 160 }}>
+                    Habitude
+                  </th>
+                  {DAYS.map(d => (
+                    <th key={d} style={{
+                      padding: "6px 2px", textAlign: "center", color: "#fff",
+                      fontSize: ".7rem", fontWeight: (isCurrentMonth && d === TOD.d) ? 900 : 600,
+                      background: (isCurrentMonth && d === TOD.d) ? "#0c4a6e" : "transparent",
+                      minWidth: 28
+                    }}>{String(d).padStart(2,"0")}</th>
+                  ))}
+                  <th style={{ padding: "6px 8px", textAlign: "center", color: "#fff", fontWeight: 700, fontSize: ".75rem", minWidth: 56 }}>Score</th>
+                </tr>
+              </thead>
+              <tbody>
+                {HABITS.map((habit, hi) => {
+                  const score = getHabitScore(habit);
+                  const p = Math.round((score / days) * 100);
+                  return (
+                    <tr key={habit} style={{ background: hi % 2 === 0 ? "#f0f9ff" : "#fff" }}>
+                      <td style={{ padding: "7px 12px", fontWeight: 600, fontSize: ".78rem", color: "#0c4a6e", position: "sticky", left: 0, background: hi % 2 === 0 ? "#f0f9ff" : "#fff", zIndex: 1, borderRight: "1.5px solid #bae6fd" }}>
+                        {habit}
+                      </td>
+                      {DAYS.map(d => {
+                        const checked = !!data[`${habit}_${d}`];
+                        const isToday = isCurrentMonth && d === TOD.d;
+                        const isFuture = year > TOD.y || (year === TOD.y && month > TOD.m) || (year === TOD.y && month === TOD.m && d > TOD.d);
+                        return (
+                          <td key={d} style={{ textAlign: "center", padding: "3px 2px", background: isToday ? "#e0f2fe" : "transparent" }}>
+                            <button onClick={() => toggle(habit, d)} style={{
+                              width: 24, height: 24, borderRadius: 7, border: "none",
+                              cursor: isFuture ? "default" : "pointer",
+                              background: checked ? "#0ea5e9" : isFuture ? "#f8fafc" : "#e0f2fe",
+                              display: "flex", alignItems: "center", justifyContent: "center",
+                              margin: "0 auto", transition: ".15s", opacity: isFuture ? 0.25 : 1
+                            }}>
+                              {checked && <span style={{ color: "#fff", fontWeight: 900, fontSize: ".65rem" }}>✓</span>}
+                            </button>
+                          </td>
+                        );
+                      })}
+                      <td style={{ textAlign: "center", padding: "4px 8px" }}>
+                        <div style={{ fontSize: ".72rem", fontWeight: 700, color: pctColor(p) }}>{score}/{days}</div>
+                        <div style={{ background: "#e0f2fe", borderRadius: 99, height: 4, marginTop: 2, overflow: "hidden" }}>
+                          <div style={{ height: 4, borderRadius: 99, background: pctColor(p), width: p + "%" }} />
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+                {/* Score journalier */}
+                <tr style={{ background: "#e0f2fe", borderTop: "2px solid #bae6fd" }}>
+                  <td style={{ padding: "7px 12px", fontWeight: 700, fontSize: ".78rem", color: "#0369a1", position: "sticky", left: 0, background: "#e0f2fe", zIndex: 1, borderRight: "1.5px solid #bae6fd" }}>
+                    Score du jour
+                  </td>
+                  {DAYS.map(d => {
+                    const s = getDayScore(d);
+                    const p = Math.round((s / HABITS.length) * 100);
+                    return (
+                      <td key={d} style={{ textAlign: "center", padding: "3px 2px", background: isCurrentMonth && d === TOD.d ? "#bae6fd" : "transparent" }}>
+                        <span style={{ fontSize: ".68rem", fontWeight: 700, color: pctColor(p) }}>{s > 0 ? s : ""}</span>
+                      </td>
+                    );
+                  })}
+                  <td />
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p style={{ textAlign: "center", color: "#94a3b8", fontSize: ".7rem", marginTop: 10 }}>
+            Appuie sur une case pour cocher · Navigue entre les mois avec les flèches
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
